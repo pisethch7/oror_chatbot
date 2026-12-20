@@ -51,6 +51,18 @@ export const maxDuration = 60;
 
 const HEALTH_CHECK_DELAY_MS = 9000;
 
+const getChatErrorMessage = (error: unknown) => {
+  const errorMessage =
+    error instanceof Error ? error.message.toLowerCase() : "";
+  if (
+    errorMessage.includes("credit card") ||
+    errorMessage.includes("customer_verification_required")
+  ) {
+    return "To use free AI Gateway credit, add a credit card in your Vercel team settings: https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%3Fmodal%3Dadd-credit-card";
+  }
+  return "Oops, an error occurred!";
+};
+
 function isModelStreamActivity(chunk: { type: string }) {
   return !["start", "start-step", "finish-step", "finish", "raw"].includes(
     chunk.type
@@ -115,7 +127,7 @@ export async function POST(request: Request) {
 
     const chat = await getChatById({ id });
     let messagesFromDb: DBMessage[] = [];
-    let titlePromise: Promise<string> | null = null;
+    let titlePromise: Promise<string | null> | null = null;
 
     if (chat) {
       if (chat.userId !== session.user.id) {
@@ -129,7 +141,9 @@ export async function POST(request: Request) {
         userId: session.user.id,
         visibility: selectedVisibilityType,
       });
-      titlePromise = generateTitleFromUserMessage({ message });
+      titlePromise = generateTitleFromUserMessage({ message }).catch(
+        () => null
+      );
     }
 
     let uiMessages: ChatMessage[];
@@ -330,18 +344,17 @@ export async function POST(request: Request) {
 
         dataStream.merge(
           toUIMessageStream({
+            onError: getChatErrorMessage,
             sendReasoning: isReasoningModel,
             stream: result.stream,
           })
         );
 
         if (titlePromise) {
-          try {
-            const title = await titlePromise;
+          const title = await titlePromise;
+          if (title !== null) {
             dataStream.write({ data: title, type: "data-chat-title" });
             updateChatTitleById({ chatId: id, title });
-          } catch {
-            /* non-fatal */
           }
         }
       },
@@ -388,17 +401,7 @@ export async function POST(request: Request) {
           });
         }
       },
-      onError: (error) => {
-        if (
-          error instanceof Error &&
-          error.message?.includes(
-            "AI Gateway requires a valid credit card on file to service requests"
-          )
-        ) {
-          return "AI Gateway requires a valid credit card on file to service requests. Please visit https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%3Fmodal%3Dadd-credit-card to add a card and unlock your free credits.";
-        }
-        return "Oops, an error occurred!";
-      },
+      onError: getChatErrorMessage,
       originalMessages: isToolApprovalFlow ? uiMessages : undefined,
     });
 
